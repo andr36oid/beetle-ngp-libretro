@@ -83,6 +83,10 @@ static void drawColourPattern(ngpgfx_t *gfx, uint16_t *cfb_scanline, uint8_t *zb
    index = *ptr16;
 #endif
 
+   /* All eight pixels use transparent color zero. */
+   if (!index)
+      return;
+
 	/* Horizontal Flip */
 	if (mirror)
 		index = mirrored[(index & 0xff00)>>8] | (mirrored[(index & 0xff)] << 8);
@@ -349,6 +353,10 @@ static void drawMonoPattern(ngpgfx_t *gfx,
 #else
    uint16_t   data = *ptr16;
 #endif
+
+   /* All eight pixels use transparent color zero. */
+   if (!data)
+      return;
 
 	if (mirror)
 	{

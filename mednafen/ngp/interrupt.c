@@ -287,6 +287,19 @@ bool updateTimers(void *data, int cputicks)
       }
    }
 
+   /* Scanline callbacks above can change TRUN. If timers 0-2 are now
+    * stopped, only their clocks and the chain flags need updating.
+    * Preserve all four clocks even when timer 3 is stopped as well. */
+   if ((TRUN & 7) == 0)
+   {
+      timer_clock[0] += cputicks;
+      timer_clock[1] += cputicks;
+      timer_clock[2] += cputicks;
+      timer_clock[3] += cputicks;
+      timer0 = timer2 = false;
+      goto run_timer3;
+   }
+
    /* Tick the Clock Generator */
    timer_clock[0] += cputicks;
    timer_clock[1] += cputicks;
@@ -436,6 +449,7 @@ bool updateTimers(void *data, int cputicks)
       }
    }
 
+run_timer3:
    /* Run Timer 3 (TRUN)? */
    if ((TRUN & 0x08))
    {

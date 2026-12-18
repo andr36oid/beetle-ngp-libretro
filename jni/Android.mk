@@ -35,4 +35,18 @@ LOCAL_CFLAGS       := $(COREFLAGS)
 LOCAL_CXXFLAGS     := $(COREFLAGS)
 LOCAL_LDFLAGS      := -Wl,-version-script=$(CORE_DIR)/link.T,-z,max-page-size=16384
 LOCAL_CPP_FEATURES := exceptions
+
+ifeq ($(A35),1)
+  ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
+    # Make the stripped ELF independent of the checkout path.
+    LOCAL_CFLAGS += -ffile-prefix-map=$(abspath $(LOCAL_PATH)/..)=/mednafen_ngp
+    LOCAL_LDFLAGS += -Wl,--strip-all
+    LOCAL_CFLAGS += -mcpu=cortex-a35 -mno-outline-atomics
+    # NDK r27c IR profile from later gameplay in the replay set.
+    LOCAL_CFLAGS += -fprofile-use=$(LOCAL_PATH)/a35.profdata -mllvm -static-func-full-module-prefix=false
+    LOCAL_CFLAGS += -flto=thin
+    LOCAL_LDFLAGS += -flto=thin -Wl,--thinlto-jobs=12
+  endif
+endif
+
 include $(BUILD_SHARED_LIBRARY)
