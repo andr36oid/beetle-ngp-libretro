@@ -37,6 +37,8 @@ extern bool memory_unlock_flash_write;
 extern bool memory_flash_command;
 
 extern bool FlashStatusEnable;
+extern uint32_t ngp_cart_write_epoch;
+const uint8_t *ngp_cart_code_ptr(uint32_t a);
 extern uint8_t COMMStatus;
 
 uint8_t  loadB(uint32_t address);

@@ -260,9 +260,96 @@ void TestIntHDMA(int bios_num, int vec_num)
 
 extern int32_t ngpc_soundTS;
 
+/* Quiet stretch: the number of CPU ticks that can still pass with no scanline
+ * end, no timer count and no threshold hit, worked out at the end of every
+ * full updateTimers() call. A call for fewer ticks than that only advances the
+ * clocks, exactly as the full call would. Any write to a timer register, a
+ * reset or a state load ends the stretch (timer_quiet = 0). Within a stretch
+ * nothing else changes the timer state, and after a full call every running
+ * timer is below its threshold (or the threshold is 0). */
+static int32_t timer_quiet;
+
+static INLINE int32_t timer_room(uint32_t clock, uint32_t rate)
+{
+   return clock >= rate ? 0 : (int32_t)(rate - clock);
+}
+
+static int32_t timer_quiet_room(void)
+{
+   int32_t q = timer_room(timer_hint, TIMER_HINT_RATE);
+   int32_t r;
+
+   if ((TRUN & 7) != 0)
+   {
+      if (TRUN & 0x01)
+      {
+         r = q;
+         switch (T01MOD & 0x03)
+         {
+            case 0: if (h_int) q = 0; break;	/* counts the next H-INT */
+            case 1: r = timer_room(timer_clock[0], TIMER_T1_RATE); break;
+            case 2: r = timer_room(timer_clock[0], TIMER_T4_RATE); break;
+            case 3: r = timer_room(timer_clock[0], TIMER_T16_RATE); break;
+         }
+         if (r < q) q = r;
+      }
+      if (TRUN & 0x02)
+      {
+         r = q;
+         switch ((T01MOD & 0x0C) >> 2)
+         {
+            case 0: break;	/* counts timer 0 hits, none in a quiet stretch */
+            case 1: r = timer_room(timer_clock[1], TIMER_T1_RATE); break;
+            case 2: r = timer_room(timer_clock[1], TIMER_T16_RATE); break;
+            case 3: r = timer_room(timer_clock[1], TIMER_T256_RATE); break;
+         }
+         if (r < q) q = r;
+      }
+      if (TRUN & 0x04)
+      {
+         r = q;
+         switch (T23MOD & 0x03)
+         {
+            case 0: break;
+            case 1: r = timer_room(timer_clock[2], TIMER_T1_RATE / 2); break;
+            case 2: r = timer_room(timer_clock[2], TIMER_T4_RATE); break;
+            case 3: r = timer_room(timer_clock[2], TIMER_T16_RATE); break;
+         }
+         if (r < q) q = r;
+      }
+   }
+   if (TRUN & 0x08)
+   {
+      r = q;
+      switch ((T23MOD & 0x0C) >> 2)
+      {
+         case 0: break;	/* counts timer 2 hits, none in a quiet stretch */
+         case 1: r = timer_room(timer_clock[3], TIMER_T1_RATE); break;
+         case 2: r = timer_room(timer_clock[3], TIMER_T16_RATE); break;
+         case 3: r = timer_room(timer_clock[3], TIMER_T256_RATE); break;
+      }
+      if (r < q) q = r;
+   }
+
+   return q;
+}
+
 bool updateTimers(void *data, int cputicks)
 {
    bool ret = false;
+
+   if (cputicks < timer_quiet)
+   {
+      timer_quiet -= cputicks;
+      ngpc_soundTS += cputicks;
+      timer_hint += cputicks;
+      timer_clock[0] += cputicks;
+      timer_clock[1] += cputicks;
+      timer_clock[2] += cputicks;
+      timer_clock[3] += cputicks;
+      timer0 = timer2 = false;
+      return false;
+   }
 
    ngpc_soundTS += cputicks;
 
@@ -497,11 +584,13 @@ run_timer3:
       }
    }
 
+   timer_quiet = timer_quiet_room();
    return ret;
 }
 
 void reset_timers(void)
 {
+   timer_quiet = 0;
    timer_hint = 0;
 
    memset(timer, 0, sizeof(timer));
@@ -514,6 +603,7 @@ void reset_timers(void)
 
 void reset_int(void)
 {
+   timer_quiet = 0;
    TRUN = 0;
    T01MOD = 0;
    T23MOD = 0;
@@ -529,6 +619,7 @@ void reset_int(void)
 
 void timer_write8(uint32_t address, uint8_t data)
 {
+   timer_quiet = 0;
    switch(address)
    {
       case 0x20:
@@ -605,6 +696,8 @@ int int_timer_StateAction(void *data, int load, int data_only)
    };
    if(!MDFNSS_StateAction(data, load, data_only, StateRegs, "INTT", false))
       return 0;
+
+   timer_quiet = 0;
 
    return 1;
 }

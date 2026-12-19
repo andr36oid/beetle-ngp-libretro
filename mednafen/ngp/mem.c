@@ -59,9 +59,13 @@ void SetFRM(void)
    for(x = 0; x < 256; x++)
       FastReadMapReal[x] = NULL;
 
+   /* Banks 0x20-0x3F map ROM offset (bank - 0x20) * 64 KiB; a bank is fast
+    * when the ROM covers all of it. (The bound used 0x20000 instead of 0x200000,
+    * so ROMs under 2 MiB had no fast banks and every read took the slow path,
+    * which returns the same bytes.) */
    for(x = 0x20; x <= 0x3f; x++)
    {
-      if(ngpc_rom.length > (x * 65536 + 65535 - 0x20000))
+      if(ngpc_rom.length > (x * 65536 + 65535 - 0x200000))
          FastReadMapReal[x] = &ngpc_rom.data[x * 65536 - 0x200000] - x * 65536;
    }
 
@@ -122,9 +126,23 @@ static void* translate_address_read(uint32 address)
 	return NULL;
 }
 
+/* Bumped by every write that reaches the cartridge/flash path, which is the
+ * only way cartridge contents or the flash status mode can change. */
+uint32_t ngp_cart_write_epoch;
+
+/* Pointer to cartridge ROM byte a when it is read without side effects, else NULL. */
+const uint8_t *ngp_cart_code_ptr(uint32_t a)
+{
+   a &= 0xFFFFFF;
+   if (FlashStatusEnable || !FastReadMapReal[a >> 16])
+      return NULL;
+   return &FastReadMapReal[a >> 16][a];
+}
+
 static void *translate_address_write(uint32 address)
 {	
    address &= 0xFFFFFF;
+   ngp_cart_write_epoch++;
 
    if (memory_unlock_flash_write)
    {
@@ -194,6 +212,11 @@ uint8_t loadB(uint32 address)
    if(FastReadMap[address >> 16])
       return(FastReadMap[address >> 16][address]);
 
+   /* Work RAM first: translate_address_read() neither maps nor reacts to
+    * addresses below 0x10000, so the result is the same. */
+   if((address - 0x4000) < 0x4000)
+      return(*(uint8_t *)(CPUExRAM + address - 0x4000));
+
    ptr = (uint8_t*)translate_address_read(address);
 
    if (ptr)
@@ -241,6 +264,17 @@ uint16_t loadW(uint32 address)
    if(FastReadMap[address >> 16])
    {
       uint16_t *ptr16 = (uint16_t*)&FastReadMap[address >> 16][address];
+#ifdef MSB_FIRST
+      return LoadU16_RBO(ptr16);
+#else
+      return *ptr16;
+#endif
+   }
+
+   /* Work RAM first, as in loadB(). */
+   if((address - 0x4000) < 0x4000)
+   {
+      uint16_t *ptr16 = (uint16_t *)(CPUExRAM + address - 0x4000);
 #ifdef MSB_FIRST
       return LoadU16_RBO(ptr16);
 #else
