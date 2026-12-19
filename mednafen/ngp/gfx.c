@@ -510,6 +510,7 @@ static void draw_scanline_mono(ngpgfx_t *gfx,
          *scan++ = data16;
 
       x = MIN(gfx->winx + gfx->winw, SCREEN_WIDTH);
+      scan = &cfb_scanline[x];
    }
 
    /* Bottom and Top */
