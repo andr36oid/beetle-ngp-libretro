@@ -59,9 +59,13 @@ void SetFRM(void)
    for(x = 0; x < 256; x++)
       FastReadMapReal[x] = NULL;
 
+   /* Banks 0x20-0x3F map ROM offset (bank - 0x20) * 64 KiB; a bank is fast
+    * when the ROM covers all of it. (The bound used 0x20000 instead of 0x200000,
+    * so ROMs under 2 MiB had no fast banks and every read took the slow path,
+    * which returns the same bytes.) */
    for(x = 0x20; x <= 0x3f; x++)
    {
-      if(ngpc_rom.length > (x * 65536 + 65535 - 0x20000))
+      if(ngpc_rom.length > (x * 65536 + 65535 - 0x200000))
          FastReadMapReal[x] = &ngpc_rom.data[x * 65536 - 0x200000] - x * 65536;
    }
 
