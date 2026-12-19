@@ -212,6 +212,11 @@ uint8_t loadB(uint32 address)
    if(FastReadMap[address >> 16])
       return(FastReadMap[address >> 16][address]);
 
+   /* Work RAM first: translate_address_read() neither maps nor reacts to
+    * addresses below 0x10000, so the result is the same. */
+   if((address - 0x4000) < 0x4000)
+      return(*(uint8_t *)(CPUExRAM + address - 0x4000));
+
    ptr = (uint8_t*)translate_address_read(address);
 
    if (ptr)
@@ -259,6 +264,17 @@ uint16_t loadW(uint32 address)
    if(FastReadMap[address >> 16])
    {
       uint16_t *ptr16 = (uint16_t*)&FastReadMap[address >> 16][address];
+#ifdef MSB_FIRST
+      return LoadU16_RBO(ptr16);
+#else
+      return *ptr16;
+#endif
+   }
+
+   /* Work RAM first, as in loadB(). */
+   if((address - 0x4000) < 0x4000)
+   {
+      uint16_t *ptr16 = (uint16_t *)(CPUExRAM + address - 0x4000);
 #ifdef MSB_FIRST
       return LoadU16_RBO(ptr16);
 #else
