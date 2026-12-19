@@ -120,6 +120,7 @@ static uint32 idle_addr;		/* polled work-RAM address */
 static bool idle_word;			/* CP.W instead of CP.B */
 static uint32 idle_checked = 0xFFFFFFFF;	/* last head examined by the pattern check */
 static uint32 idle_checked_epoch;
+static bool skip_wait_loops = true;
 
 void ngp_idle_backjump(uint32 target)
 {
@@ -127,6 +128,8 @@ void ngp_idle_backjump(uint32 target)
    uint32 p, addr, j, back;
    bool word;
 
+   if (!skip_wait_loops)
+      return;
    if (target == idle_checked && idle_checked_epoch == ngp_cart_write_epoch)
       return;
    idle_checked = target;
@@ -307,6 +310,7 @@ static void Emulate(EmulateSpecStruct *espec, int16_t *sound_buf)
 
 void neopop_reset(void)
 {
+   ngp_idle_head = idle_checked = 0xFFFFFFFF;
    ngpgfx_power(NGPGfx);
    Z80_reset();
    reset_int();
@@ -502,6 +506,7 @@ void StateAction(StateMem *sm, int load, int data_only)
    if(load)
    {
       RecacheFRM();
+      ngp_idle_head = idle_checked = 0xFFFFFFFF;
       changedSP();
    }
 }
@@ -555,6 +560,12 @@ static void check_color_depth(void)
 static void check_variables(void)
 {
    struct retro_variable var = {0};
+
+   var.key = "ngp_skip_wait_loops";
+   var.value = NULL;
+   skip_wait_loops = !(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) &&
+         var.value && !strcmp(var.value, "disabled"));
+   ngp_idle_head = idle_checked = 0xFFFFFFFF;
 
    var.key   = "ngp_language";
    var.value = NULL;
