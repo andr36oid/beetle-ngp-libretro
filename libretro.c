@@ -92,6 +92,172 @@ static int32 z80_runtime;
 
 extern int32_t ngpc_soundTS;
 
+/* Idle-loop replay (exact).
+ *
+ * Most games wait for the next frame in a two-instruction loop such as
+ * "CP.B (0x53EA),0 / JP Z,loop": a compare of one work-RAM location with a
+ * constant or a register (or a BIT test of it) and a conditional jump back
+ * to the compare. The compare only reads that location and registers, and
+ * only sets flags. The CPU cannot leave
+ * that loop by itself; only an interrupt, the Z80 or a DMA transfer can end it
+ * by changing the flag in RAM or by redirecting the CPU.
+ *
+ * When such a loop is found (pattern check in ngp_idle_backjump), one pass is
+ * executed normally and checked: it must end back at the compare with the
+ * status register it started with, after exactly the compare and the taken
+ * jump. Each later pass then has the same effect and the same cycle counts as
+ * long as the RAM location still holds the value the checked pass compared
+ * and nothing has redirected the CPU. Those passes are replayed: the timers,
+ * scanlines, sound and Z80 run exactly as in the normal loop, one call per
+ * instruction with the instruction's cycles, only the decoding of the two
+ * instructions is skipped. The replay stops before any compare whose RAM byte
+ * changed, after any step that moved the program counter or changed the status
+ * register (an interrupt), when cartridge memory could have changed, and at the
+ * end of the frame. */
+uint32 ngp_idle_head = 0xFFFFFFFF;	/* never a valid 24-bit pc */
+static uint32 idle_jump;		/* address of the jump back to the head */
+static uint32 idle_addr;		/* polled work-RAM address */
+static bool idle_word;			/* CP.W instead of CP.B */
+static uint32 idle_checked = 0xFFFFFFFF;	/* last head examined by the pattern check */
+static uint32 idle_checked_epoch;
+
+void ngp_idle_backjump(uint32 target)
+{
+   const uint8_t *c;
+   uint32 p, addr, j, back;
+   bool word;
+
+   if (target == idle_checked && idle_checked_epoch == ngp_cart_write_epoch)
+      return;
+   idle_checked = target;
+   idle_checked_epoch = ngp_cart_write_epoch;
+   ngp_idle_head = 0xFFFFFFFF;
+
+   /* The loop must lie in one 64 KiB cartridge bank, readable without side
+    * effects. */
+   if (((target ^ (target + 16)) >> 16) != 0 || !(c = ngp_cart_code_ptr(target)))
+      return;
+
+   /* A compare of work RAM that only sets flags:
+    *   CP.B/CP.W (#16/#24),#imm     C1/C2/D1/D2 addr 3F imm
+    *   CP R,(#16/#24) / CP (#16/#24),R   C1/C2/D1/D2 addr F0-FF
+    *   BIT n,(#16/#24)              F1/F2 addr C8-CF */
+   switch (c[0])
+   {
+      case 0xC1: case 0xD1: case 0xF1: addr = c[1] | (c[2] << 8); p = 3; break;
+      case 0xC2: case 0xD2: case 0xF2: addr = c[1] | (c[2] << 8) | ((uint32)c[3] << 16); p = 4; break;
+      default: return;
+   }
+   word = (c[0] & 0xF0) == 0xD0;
+   if ((c[0] & 0xF0) == 0xF0)
+   {
+      if (c[p] < 0xC8 || c[p] > 0xCF)
+         return;
+      p += 1;
+   }
+   else if (c[p] == 0x3F)
+      p += 1 + (word ? 2 : 1);
+   else if (c[p] >= 0xF0)
+      p += 1;
+   else
+      return;
+
+   /* Plain work RAM only (reads have no side effects). */
+   if (addr < 0x4000 || addr + (word ? 1 : 0) > 0x7FFF)
+      return;
+   if (word && (addr & 1))
+      return;
+
+   /* JR cc,d8 / JP cc,(#16) / JP cc,(#24) back to the compare */
+   j = target + p;
+   if ((c[p] & 0xF0) == 0x60)
+      back = (j + 2 + (int8)c[p + 1]) & 0xFFFFFF;
+   else if (c[p] == 0xF1 && (c[p + 3] & 0xF0) == 0xD0)
+      back = c[p + 1] | (c[p + 2] << 8);
+   else if (c[p] == 0xF2 && (c[p + 4] & 0xF0) == 0xD0)
+      back = c[p + 1] | (c[p + 2] << 8) | ((uint32)c[p + 3] << 16);
+   else
+      return;
+   if (back != target)
+      return;
+
+   ngp_idle_head = target;
+   idle_jump = j;
+   idle_addr = addr;
+   idle_word = word;
+}
+
+static INLINE uint32 idle_value(void)
+{
+   const uint8_t *r = CPUExRAM + (idle_addr - 0x4000);
+   return idle_word ? (r[0] | (r[1] << 8)) : r[0];
+}
+
+/* One step of the main loop: the instruction's cycles to the timers and the Z80. */
+static INLINE bool idle_after_instruction(void *surface, int32 timetime)
+{
+   bool frame_done = updateTimers(surface, timetime);
+   z80_runtime += timetime;
+
+   while(z80_runtime > 0)
+   {
+      int z80rantime = Z80_RunOP();
+
+      if (z80rantime < 0) /* Z80 inactive, so take up all run time! */
+      {
+         z80_runtime = 0;
+         break;
+      }
+
+      z80_runtime -= z80rantime << 1;
+   }
+
+   return frame_done;
+}
+
+/* Called with pc == ngp_idle_head. Runs at least one step; returns true when
+ * the frame ended. */
+static bool idle_run(void *surface)
+{
+   const uint32 head = ngp_idle_head, jump = idle_jump;
+   const uint32 value = idle_value();
+   const uint16 sr0 = sr;
+   int32 t_cmp, t_jump;
+
+   /* The checked pass, executed normally. */
+   t_cmp = (uint8)TLCS900h_interpret();
+   if (idle_after_instruction(surface, t_cmp))
+      return true;
+   if (pc != jump || ngp_idle_head != head)
+      return false;
+
+   t_jump = (uint8)TLCS900h_interpret();
+   if (idle_after_instruction(surface, t_jump))
+      return true;
+   if (pc != head || sr != sr0 || ngp_idle_head != head)
+      return false;
+
+   /* Replayed passes. */
+   for (;;)
+   {
+      /* The pattern was checked against the cartridge as it is now. */
+      if (idle_value() != value || ngp_cart_write_epoch != idle_checked_epoch || FlashStatusEnable)
+         return false;
+
+      pc = jump;
+      if (idle_after_instruction(surface, t_cmp))
+         return true;
+      if (pc != jump || sr != sr0)
+         return false;
+
+      pc = head;
+      if (idle_after_instruction(surface, t_jump))
+         return true;
+      if (pc != head || sr != sr0)
+         return false;
+   }
+}
+
 static void Emulate(EmulateSpecStruct *espec, int16_t *sound_buf)
 {
    bool MeowMeow        = false;
@@ -107,7 +273,16 @@ static void Emulate(EmulateSpecStruct *espec, int16_t *sound_buf)
 
    do
    {
-      int32 timetime = (uint8)TLCS900h_interpret();
+      int32 timetime;
+
+      if (MDFN_UNLIKELY(pc == ngp_idle_head))
+      {
+         if (idle_run(espec->surface))
+            break;
+         continue;
+      }
+
+      timetime = (uint8)TLCS900h_interpret();
       MeowMeow |= updateTimers(espec->surface, timetime);
       z80_runtime += timetime;
 

@@ -348,9 +348,11 @@ void sngJR(void)
 	if (conditionCode(first & 0xF))
 	{
 		int8 displacement = (int8)FETCH8;
+		uint32 from = pc;
 
 		cycles = 8;
 		pc += displacement;
+		NGP_IDLE_BACKJUMP(from, pc);
 	}
 	else
 	{

@@ -126,9 +126,23 @@ static void* translate_address_read(uint32 address)
 	return NULL;
 }
 
+/* Bumped by every write that reaches the cartridge/flash path, which is the
+ * only way cartridge contents or the flash status mode can change. */
+uint32_t ngp_cart_write_epoch;
+
+/* Pointer to cartridge ROM byte a when it is read without side effects, else NULL. */
+const uint8_t *ngp_cart_code_ptr(uint32_t a)
+{
+   a &= 0xFFFFFF;
+   if (FlashStatusEnable || !FastReadMapReal[a >> 16])
+      return NULL;
+   return &FastReadMapReal[a >> 16][a];
+}
+
 static void *translate_address_write(uint32 address)
 {	
    address &= 0xFFFFFF;
+   ngp_cart_write_epoch++;
 
    if (memory_unlock_flash_write)
    {

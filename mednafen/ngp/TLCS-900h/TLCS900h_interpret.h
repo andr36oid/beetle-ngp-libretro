@@ -126,6 +126,11 @@ uint32 generic_SBC_L(uint32 dst, uint32 src);
 //Confirms a condition code check
 bool conditionCode(int cc);
 
+/* Idle-loop replay (libretro.c): head of the recognised polling loop, or ~0. */
+extern uint32 ngp_idle_head;
+void ngp_idle_backjump(uint32 target);
+#define NGP_IDLE_BACKJUMP(from, to) { if ((to) < (from) && (from) - (to) <= 16) ngp_idle_backjump(to); }
+
 //=============================================================================
 
 //Translate an rr or RR value for MUL/MULS/DIV/DIVS

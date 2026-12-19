@@ -271,8 +271,10 @@ void DST_dstJP(void)
    cycles = 6;
    if (conditionCode(second & 0xF))
    {
+      uint32 from = pc;
       pc = mem;
       cycles += 3;
+      NGP_IDLE_BACKJUMP(from, pc);
    }
 }
 
