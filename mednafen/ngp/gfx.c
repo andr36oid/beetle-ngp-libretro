@@ -23,6 +23,51 @@
 #include "dma.h"
 #include "TLCS-900h/TLCS900h_registers.h"
 #include "../state.h"
+
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(MSB_FIRST)
+#include <arm_neon.h>
+#define NGP_GFX_NEON 1
+
+/* Shift that brings pixel k of a tile row (two bits per pixel, leftmost
+ * pixel in the top bits) down to bits 0-1, for normal and mirrored rows. */
+static const int16_t ngp_row_shift[2][8] = {
+   { -14, -12, -10, -8, -6, -4, -2, 0 },
+   { 0, -2, -4, -6, -8, -10, -12, -14 }
+};
+static const uint16_t ngp_lane[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+
+/* Plot the pixels of one tile row at columns x0..x0+7 (x0 + 7 <= 255) in
+ * one go: a pixel is drawn where its colour index is not zero, its column
+ * is inside [lo, hi] and depth is above the depth already there, exactly
+ * as the pixel-by-pixel loops do. colours holds the four colours of the
+ * palette (entry 0 is never drawn). */
+static INLINE void ngp_plot_row(uint16_t *cfb_scanline, uint8_t *zbuffer,
+      unsigned x0, uint16_t data, bool mirror, unsigned lo, unsigned hi,
+      uint8 depth, uint16x4_t colours)
+{
+   uint16x8_t idx = vandq_u16(vshlq_u16(vdupq_n_u16(data),
+            vld1q_s16(ngp_row_shift[mirror ? 1 : 0])), vdupq_n_u16(3));
+   uint16x8_t xs  = vaddq_u16(vdupq_n_u16(x0), vld1q_u16(ngp_lane));
+   uint16x8_t vis = vandq_u16(vtstq_u16(idx, idx),
+         vandq_u16(vcgeq_u16(xs, vdupq_n_u16(lo)), vcleq_u16(xs, vdupq_n_u16(hi))));
+   uint8x8_t z    = vld1_u8(&zbuffer[x0]);
+   uint8x8_t vis8 = vand_u8(vmovn_u16(vis), vcgt_u8(vdup_n_u8(depth), z));
+   uint16x8_t vis16 = vmovl_u8(vis8);
+   uint8x16_t tbl, byteidx;
+   uint16x8_t col;
+
+   if (!vmaxv_u8(vis8))
+      return;
+
+   vis16 = vorrq_u16(vis16, vshlq_n_u16(vis16, 8));
+   vst1_u8(&zbuffer[x0], vbsl_u8(vis8, vdup_n_u8(depth), z));
+
+   tbl = vreinterpretq_u8_u16(vcombine_u16(colours, colours));
+   byteidx = vreinterpretq_u8_u16(vaddq_u16(vmulq_n_u16(idx, 0x0202), vdupq_n_u16(0x0100)));
+   col = vreinterpretq_u16_u8(vqtbl1q_u8(tbl, byteidx));
+   vst1q_u16(&cfb_scanline[x0], vbslq_u16(vis16, col, vld1q_u16(&cfb_scanline[x0])));
+}
+#endif
 #include "../video.h"
 #ifdef MSB_FIRST
 #include "../masmem.h"
@@ -86,6 +131,20 @@ static void drawColourPattern(ngpgfx_t *gfx, uint16_t *cfb_scanline, uint8_t *zb
    /* All eight pixels use transparent color zero. */
    if (!index)
       return;
+
+#ifdef NGP_GFX_NEON
+	if (x >= 0)
+	{
+		uint16x4_t colours = vld1_u16(palette_ptr + (pal << 2));
+		int hm = MIN(gfx->winw + gfx->winx, SCREEN_WIDTH) - 1;
+		if (gfx->negative)
+			colours = vmvn_u16(colours);
+		if (hm >= 0)
+			ngp_plot_row(cfb_scanline, zbuffer, x, index, mirror != 0,
+					gfx->winx, hm, depth, colours);
+		return;
+	}
+#endif
 
 	/* Horizontal Flip */
 	if (mirror)
@@ -326,7 +385,7 @@ static void drawMonoPattern(ngpgfx_t *gfx,
    uint16_t   data = *ptr16;
 #endif
    unsigned lo, hi, i;
-   uint16_t colour[4];
+   uint16_t colour[4] = { 0, 0, 0, 0 };
    const uint8_t *pal_ptr;
 
    /* All eight pixels use transparent color zero. */
@@ -347,6 +406,16 @@ static void drawMonoPattern(ngpgfx_t *gfx,
          data16 = ~(data16);
       colour[i] = data16;
    }
+
+#ifdef NGP_GFX_NEON
+   if (screenx <= 248)
+   {
+      if (hi > lo && screenx < hi)
+         ngp_plot_row(cfb_scanline, zbuffer, screenx, data, mirror != 0,
+               lo, hi - 1, depth, vld1_u16(colour));
+      return;
+   }
+#endif
 
    for (i = 0; i < 8; i++)
    {
