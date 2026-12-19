@@ -309,39 +309,11 @@ static void draw_scanline_colour(ngpgfx_t *gfx, uint16_t *cfb_scanline,
 	}
 }
 
-static void MonoPlot(ngpgfx_t *gfx, uint16_t *cfb_scanline, uint8_t *zbuffer,
-      uint8 x, uint8* palette_ptr, uint16 pal_hi, uint8 index, uint8 depth)
-{
-   uint16 r, g, b;
-	uint8_t data8, *zbuf;
-   uint16_t *scan, data16;
-
-	/* Clip */
-	if (index == 0 || x < gfx->winx || x >= (gfx->winw + gfx->winx) || x >= SCREEN_WIDTH)
-		return;
-
-   zbuf = &zbuffer[x];
-
-	/*Depth check, <= to stop later sprites overwriting pixels! */
-	if (depth <= *zbuf)
-      return;
-	*zbuf = depth;
-
-	/*Get the colour of the pixel */
-   data8 = palette_ptr[(pal_hi ? 3 : 0) + index - 1];
-
-	r     = (data8 & 7) << 1;
-	g     = (data8 & 7) << 5;
-	b     = (data8 & 7) << 9;
-
-   scan = &cfb_scanline[x];
-   data16 = ~(r | g | b);
-	if (gfx->negative)
-      data16 = ~(data16);
-
-   *scan++ = data16;
-}
-
+/* One row of a mono tile. Same pixels, depth checks and colours as plotting
+ * the eight pixels one by one: the window bounds and the three colours of
+ * the palette are worked out once per row instead of once per pixel. The
+ * eight pixels land on eight different columns, so the order does not
+ * matter. */
 static void drawMonoPattern(ngpgfx_t *gfx, 
       uint16_t *cfb_scanline, uint8_t *zbuffer, uint8 screenx, uint16 tile, uint8 tiley, uint16 mirror, 
       uint8* palette_ptr, uint16 pal, uint8 depth)
@@ -353,35 +325,44 @@ static void drawMonoPattern(ngpgfx_t *gfx,
 #else
    uint16_t   data = *ptr16;
 #endif
+   unsigned lo, hi, i;
+   uint16_t colour[4];
+   const uint8_t *pal_ptr;
 
    /* All eight pixels use transparent color zero. */
    if (!data)
       return;
 
-	if (mirror)
-	{
-      /* Horizontal Flip */
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 7, palette_ptr, pal, (data & 0xC000) >> 0xE, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 6, palette_ptr, pal, (data & 0x3000) >> 0xC, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 5, palette_ptr, pal, (data & 0x0C00) >> 0xA, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 4, palette_ptr, pal, (data & 0x0300) >> 0x8, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 3, palette_ptr, pal, (data & 0x00C0) >> 0x6, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 2, palette_ptr, pal, (data & 0x0030) >> 0x4, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 1, palette_ptr, pal, (data & 0x000C) >> 0x2, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 0, palette_ptr, pal, (data & 0x0003) >> 0x0, depth);
-	}
-	else
-	{
-      /*Normal */
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 0, palette_ptr, pal, (data & 0xC000) >> 0xE, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 1, palette_ptr, pal, (data & 0x3000) >> 0xC, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 2, palette_ptr, pal, (data & 0x0C00) >> 0xA, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 3, palette_ptr, pal, (data & 0x0300) >> 0x8, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 4, palette_ptr, pal, (data & 0x00C0) >> 0x6, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 5, palette_ptr, pal, (data & 0x0030) >> 0x4, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 6, palette_ptr, pal, (data & 0x000C) >> 0x2, depth);
-		MonoPlot(gfx, cfb_scanline, zbuffer, screenx + 7, palette_ptr, pal, (data & 0x0003) >> 0x0, depth);
-	}
+   lo = gfx->winx;
+   hi = gfx->winw + gfx->winx;
+   if (hi > SCREEN_WIDTH)
+      hi = SCREEN_WIDTH;
+
+   pal_ptr = palette_ptr + (pal ? 3 : 0);
+   for (i = 1; i < 4; i++)
+   {
+      uint16_t c = pal_ptr[i - 1] & 7;
+      uint16_t data16 = ~((c << 1) | (c << 5) | (c << 9));
+      if (gfx->negative)
+         data16 = ~(data16);
+      colour[i] = data16;
+   }
+
+   for (i = 0; i < 8; i++)
+   {
+      unsigned index = (data >> (14 - 2 * i)) & 3;
+      unsigned x = (uint8)(screenx + (mirror ? 7 - i : i));
+
+      if (index == 0 || x < lo || x >= hi)
+         continue;
+
+      /*Depth check, <= to stop later sprites overwriting pixels! */
+      if (depth <= zbuffer[x])
+         continue;
+      zbuffer[x] = depth;
+
+      cfb_scanline[x] = colour[index];
+   }
 }
 
 static void draw_mono_scroll1(ngpgfx_t *gfx, uint16_t *cfb_scanline,
